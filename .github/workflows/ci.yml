@@ -20,6 +20,10 @@ defaults:
 
 jobs:
   lint:
+    # Reopen a Dependabot PR as a maintainer to run checks for its current revision.
+    if: &run-ci >-
+      github.event.pull_request.user.login != 'dependabot[bot]' ||
+      (github.event.action == 'reopened' && github.event.sender.type == 'User')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -38,6 +42,7 @@ jobs:
           git diff --exit-code -- schemas src/consumer_agent_testing_tool/data/schemas
 
   repository-checks:
+    if: *run-ci
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -70,6 +75,7 @@ jobs:
         run: python3 scripts/check_repository.py
 
   tests:
+    if: *run-ci
     strategy:
       fail-fast: false
       matrix:
@@ -117,6 +123,7 @@ jobs:
           if-no-files-found: warn
 
   connector-lane:
+    if: *run-ci
     strategy:
       fail-fast: false
       matrix:
@@ -250,8 +257,14 @@ jobs:
           if-no-files-found: warn
 
   required:
-    name: CI
-    if: always()
+    # A skipped job counts as passing. Reserve the required check name for real runs.
+    name: >-
+      ${{ (github.event.pull_request.user.login != 'dependabot[bot]' ||
+           (github.event.action == 'reopened' && github.event.sender.type == 'User'))
+          && 'CI' || 'CI deferred' }}
+    if: >-
+      always() && (github.event.pull_request.user.login != 'dependabot[bot]' ||
+      (github.event.action == 'reopened' && github.event.sender.type == 'User'))
     needs: [lint, repository-checks, tests, connector-lane]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
