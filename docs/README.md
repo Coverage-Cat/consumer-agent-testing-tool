@@ -193,7 +193,7 @@ review that drove the connector lane.
   optional generated-API stack.
 - [`release-gates.json`](release-gates.json): the committed release policy
   (gates, scope and exclusions). Recorded results are generated per release by
-  the [release workflow](../.github/workflows/release.yml) and attached to the
+  the [release workflow](../.github/workflows/manual-release.yml) and attached to the
   GitHub release; `release-audit` reads them from `release/`.
 - [`release-evidence/`](release-evidence/): dated reviews, reproductions and
   live-run records that the pages cite. They are historical; current gate

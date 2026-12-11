@@ -10,9 +10,7 @@
 name: release
 
 on:
-  push:
-    tags: ["v*"]
-  workflow_dispatch:   # records and uploads the evidence as an artifact; only a tag publishes a release
+  workflow_dispatch:
 
 permissions:
   contents: read

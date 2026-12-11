@@ -185,7 +185,7 @@ After successful verification:
 The recorder writes `release/evidence/distribution.json` and its gate entry in
 `release/release-gates.json`, which it starts from the committed policy in
 `docs/release-gates.json`. `release/` is generated and git-ignored; the
-[release workflow](../.github/workflows/release.yml) attaches it to each release.
+[release workflow](../.github/workflows/manual-release.yml) attaches it to each release.
 
 The recorder rejects incomplete stages, missing network-policy records, changed
 logs or packaging inputs, inventory/notice gaps, changed artifacts and missing
