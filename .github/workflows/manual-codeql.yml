@@ -1,13 +1,7 @@
-# Public launch enables this automatically. Do not enable a paid private-repository product implicitly.
+# Run CodeQL on demand for the public repository.
 name: codeql
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  schedule:
-    - cron: "23 6 * * 2"
   workflow_dispatch:
 
 permissions:

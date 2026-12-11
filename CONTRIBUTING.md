@@ -46,10 +46,10 @@ supported collection.
 After changing schema-backed contracts, run `uv run python scripts/generate_schema.py` and
 commit both schema copies. Dependency changes must include the corresponding lockfile and
 review of third-party notices; use `npm ci --ignore-scripts` for Node installations. Actions are
-pinned to full commit SHAs. Automated dependency pull requests are reviewed, not auto-merged.
+pinned to full commit SHAs. Review Dependabot alerts and submit dependency updates manually.
 
-Include verification results and any limitations in your pull request. Maintainer review and
-the required `CI` check gate merges. Contributions are accepted under the repository's
+Run the full collection locally before opening your pull request and include the commands and
+results in its description. Maintainers can dispatch CI for an additional cross-platform run. Contributions are accepted under the repository's
 [MIT license](LICENSE); only submit material you have permission to contribute. Changes to
 the logo or other files in `docs/assets/` need maintainer approval; see [TRADEMARKS.md](TRADEMARKS.md).
 
@@ -74,6 +74,6 @@ assistants are planned, not implemented. A model provider is not an emulation ta
 
 Normal changes do not require recording release evidence. The committed
 `docs/release-gates.json` is policy; generated evidence belongs under ignored `release/`.
-Maintainers use the [release workflow](.github/workflows/release.yml) to rehearse a build, and
+Maintainers use the [release workflow](.github/workflows/manual-release.yml) to rehearse a build, and
 only a reviewed `v*` tag can publish artifacts after its audit passes. See the README's
 [release audit](README.md#release-audit) and [launch checklist](docs/open-source-launch.md).

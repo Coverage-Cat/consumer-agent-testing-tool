@@ -92,7 +92,7 @@ The connector lane, the readiness checks and the scripted runs need only
 
 On Linux (Debian or Ubuntu), install Node.js 24 LTS with npm before running
 these commands. Install Chromium with its system libraries. Recorded release
-evidence covers macOS, and the [CI workflow](.github/workflows/ci.yml) tests
+evidence covers macOS, and the [CI workflow](.github/workflows/manual-ci.yml) tests
 the Linux setup.
 
 ```sh
@@ -850,9 +850,9 @@ or unsupported) is not a pass.
 [`examples/ci/connector-lane.yml`](examples/ci/connector-lane.yml) runs suite shards and a required merge
 gate on pull requests. Separate agent trials for both targets require explicit manual or scheduled opt-in
 and a model key. A key alone never enables paid inference.
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs this repository's tests and shipped
+[`.github/workflows/manual-ci.yml`](.github/workflows/manual-ci.yml) runs this repository's tests and shipped
 examples on macOS and Linux. Coding agents should start with [`AGENTS.md`](AGENTS.md).
-All matrix jobs feed the required `CI` check; Linux failures are not allowed to pass silently.
+Maintainers can dispatch the workflow manually. Its `CI` result includes every matrix job.
 Workflow validation, tracked-file hygiene, secret scanning and schema freshness are checked too.
 
 ## Running the tests
@@ -886,7 +886,8 @@ isolation and live Bedrock qualification are outside it; see
 Release evidence is generated per release and is not committed.
 [`docs/release-gates.json`](docs/release-gates.json) is the committed policy:
 the gates, the scope and the exclusions. The
-[release workflow](.github/workflows/release.yml) runs on a `v*` tag. It records
+[release workflow](.github/workflows/manual-release.yml) publishes when a maintainer dispatches it on a reviewed version tag
+with `gh workflow run manual-release.yml --ref <tag>`. It records
 every gate on macOS, requires the audit to pass, and attaches three things to
 the GitHub release:
 
@@ -904,9 +905,8 @@ recording) cannot inherit an earlier passing result. To audit a published
 release, check out its tag, extract its evidence archive at the repository root
 and run the audit before the gates expire.
 
-Day to day, you don't need any of this. Run the tests for what you change, and
-let [CI](.github/workflows/ci.yml) run the full collection on each pull
-request.
+Run the full test collection locally before opening a pull request. For an additional
+macOS and Linux run, dispatch [CI](.github/workflows/manual-ci.yml) on your branch.
 
 A separate live Spark Open test passed through Together with ZDR enabled. It
 verified native tool calls, continuation after a tool result, and the requested

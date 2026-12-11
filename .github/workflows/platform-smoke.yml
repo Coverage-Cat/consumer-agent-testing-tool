@@ -1,4 +1,4 @@
-# Short, manual diagnostics for platform failures. This does not replace required CI.
+# Short, manual diagnostics for platform failures.
 name: platform-smoke
 
 on:

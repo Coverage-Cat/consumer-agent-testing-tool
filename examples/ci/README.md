@@ -91,6 +91,6 @@ A private CATT checkout from another repository needs a read-only credential wit
 only through your CI's trusted checkout step; do not expose it to untrusted pull requests. No credentials
 are needed for the shipped local suites.
 
-This repository's [CI workflow](../../.github/workflows/ci.yml) runs both suites on Linux and macOS.
+This repository's [CI workflow](../../.github/workflows/manual-ci.yml) runs both suites on Linux and macOS.
 For a single scenario, the existing `connector-run --start ... --junit ... --summary-json ...` flags remain
 available. To share a sealed child run, upload the output of `consumer-agent-testing-tool export RUN`.

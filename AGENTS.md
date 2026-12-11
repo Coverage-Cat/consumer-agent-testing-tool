@@ -186,8 +186,8 @@ rename the surrogate-selection API or the product's documented target names.
   `tests/` and the `connector_fixture` module.
 - After changing a pydantic model behind a schema, run `uv run python scripts/generate_schema.py` to
   regenerate `schemas/` and `src/consumer_agent_testing_tool/data/schemas/`.
-- Don't record release evidence as part of a change. It is generated per release by
-  `.github/workflows/release.yml` on a `v*` tag and attached to the GitHub release, not committed.
+- To record release evidence, dispatch `.github/workflows/manual-release.yml` on a reviewed `v*` tag.
+  The workflow attaches the evidence to the GitHub release.
   - It is bound to a digest of `src/`, `scripts/`, `tests/`, the lock files and the third-party
     notices, so any change there makes recorded gates stale. Docs, the README and examples are outside
     the digest.
@@ -205,13 +205,8 @@ rename the surrogate-selection API or the product's documented target names.
 
 ## Verify locally, push rarely
 
-Remote CI is slow:
-- A test job takes 25–30 minutes.
-- macOS jobs queue behind release runs.
-- `main` requires branches to be up to date, so merging one PR can force another full run on the
-  next.
-
-Each failed or repeated run costs about half an hour, so catch failures on your machine first.
+Run the full collection locally before opening a pull request. Maintainers can dispatch
+CI, CodeQL, platform diagnostics and releases from the Actions tab.
 
 Before every push, run what CI runs:
 
@@ -228,7 +223,7 @@ uv run pytest -q -p no:cacheprovider -o faulthandler_timeout=120 tests
   `uv run pytest -q tests/test_connector_*.py`. Then run the full collection in the background and
   keep working.
 - **Connector lane:** if you change it, the CLI or `examples/`, also run the matching
-  `connector-run` commands from the `connector-lane` job in `.github/workflows/ci.yml`.
+  `connector-run` commands from the `connector-lane` job in `.github/workflows/manual-ci.yml`.
 - **Browser or timing changes:** repeat the affected tests several times, then once more with
   every CPU core busy. One pass doesn't show a test is stable.
 - **New regression tests:** make sure the test fails on the old code before you rely on it.
@@ -236,8 +231,8 @@ uv run pytest -q -p no:cacheprovider -o faulthandler_timeout=120 tests
   Check with `git stash` before you investigate, and say so in the PR.
 - **Linux-only failures:** CI also runs on Ubuntu. If a failure appears only there, reproduce it in
   a local Linux container if you can. If you can't:
-  1. Push a temporary `debug/` branch whose `ci.yml` runs only the failing tests in a loop.
-  2. Dispatch it with `gh workflow run ci.yml --ref debug/<name>`.
+  1. Push a temporary `debug/` branch whose `manual-ci.yml` runs only the failing tests in a loop.
+  2. Dispatch it with `gh workflow run manual-ci.yml --ref debug/<name>`.
   3. Delete the branch when you're done.
 
   Don't re-run full CI over and over to diagnose a flake.
