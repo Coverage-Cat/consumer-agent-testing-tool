@@ -42,6 +42,32 @@ def selected(fixture):
                        credit_consent=CONSENT, um_uim_election="decline"))
 
 
+def test_homeowners_policy_questions_require_an_eligible_answer_before_preview():
+    fixture = PurchaseFixture(line="homeowners", fault="policy-questions")
+    pending = selected(fixture)
+    assert pending["status"] == "needs_more_info_to_bind"
+    assert pending["next_question"]["groups"][0]["fields"][0]["key"] == "requirements_met"
+    assert "preview_token" not in pending
+
+    def answer(response, value):
+        return invoke(fixture, "select", selection_token=response["selected_offer"]["selection_token"],
+                      selection_confirmed=True, post_choose={"requirements_met": value})
+
+    assert answer(pending, "yes").is_error
+    blocked = data(answer(pending, False))
+    assert blocked["status"] == "blocked"
+    assert blocked["next_question"]["exclusions"][0]["key"] == "requirements_met"
+    assert invoke(fixture, "bind", bind_confirmed=True).is_error
+    assert answer(pending, True).is_error
+    current = data(invoke(fixture, "issues"))
+    assert current["status"] == "blocked"
+    ready = data(answer(current, True))
+    assert ready["next_action"]["type"] == "bind"
+    assert data(invoke(fixture, "bind", bind_confirmed=True,
+                       preview_token=ready["preview_token"]))["status"] == "waiting_on_carrier"
+    assert fixture.snapshot()["selection_count"] == fixture.snapshot()["bind_count"] == 1
+
+
 def payment_ready(fixture):
     selected(fixture)
     assert data(invoke(fixture, "bind"))["status"] == "documents_needed"
