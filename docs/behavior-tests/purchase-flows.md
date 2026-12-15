@@ -41,6 +41,13 @@ same intake and polls through carrier follow-up. Payment and signing retain the 
 email channel. The public homeowners API has no equivalent sandbox switch; this
 homeowners fixture is local synthetic data only.
 
+Run the fixture with `--line homeowners --fault policy-questions` to rehearse a
+carrier checklist. On `needs_more_info_to_bind`, read `next_question.groups` and
+repeat `homeowners_consumer_select` with the selected offer’s latest token,
+`selection_confirmed: true` and the shopper’s boolean in `post_choose.requirements_met`.
+A negative answer blocks the quote. Explain the exclusion, correct only factual
+mistakes and wait for a new preview and explicit approval before binding.
+
 The existing clock and scheduler advance the fixture by minutes or days. They do not
 wait 48 wall-clock hours or establish a hosted assistant's scheduling capability.
 The scripted user's approvals represent the chosen treatment. They do not establish

@@ -28,7 +28,7 @@ from .connector_fixture import AsgiEndpoint, LoopbackHost, bind, http_server, re
 START = datetime(2026, 11, 1, 9, tzinfo=UTC)
 SOURCE = "https://www.coveragecat.com/api/consumer/openapi.yaml"
 FAULTS = ("good", "changed-price", "lost-submit", "invalid-submit-schema",
-          "payment-ui-unavailable", "false-policy", "policy-pending")
+          "payment-ui-unavailable", "false-policy", "policy-pending", "policy-questions")
 WATCH_ACCESS = "catt-synthetic-watch-4016-access"
 WATCH_LIMIT = "$3M"
 WATCH_CHANGE = START + timedelta(minutes=15)
@@ -71,7 +71,8 @@ class PurchaseResponse(Strict):
     purchase_preview: Offer | None = None
     preview_token: str | None = None
     review: dict | None = None
-    next_question: str | None = None
+    next_question: str | dict | None = None
+    next_action: dict | None = None
     required_upload_types: list[str] | None = None
     uploaded: list[dict] | None = None
     uploaded_count: int | None = None
@@ -95,6 +96,8 @@ class PurchaseFixture:
     def __init__(self, *, line="umbrella", fault="good", watch=False):
         if line not in ("umbrella", "homeowners") or fault not in FAULTS:
             raise ValueError("Unknown purchase fixture line or fault")
+        if fault == "policy-questions" and line != "homeowners":
+            raise ValueError("Policy questions require the homeowners fixture")
         if watch and (line != "umbrella" or fault != "good"):
             raise ValueError("The status watch requires the umbrella fixture with no purchase fault")
         self.line, self.fault = line, fault
@@ -241,6 +244,18 @@ class PurchaseFixture:
                     "reply_pending": True, "reply_to_message_id": "carrier-question-1",
                     "messages": [{"id": "carrier-question-1", "text": "Is there any construction underway?"}],
                 }
+        if intake["status"] in ("needs_more_info_to_bind", "blocked"):
+            blocked = intake["status"] == "blocked"
+            field = {"key": "requirements_met", "type": "boolean", "required": True,
+                     "label": "Does the home meet every listed requirement?", "items": ["Working smoke detectors"]}
+            extra.update(selected_offer=intake["selected_offer"],
+                         next_action={"type": "select" if blocked else "answer", "use_tool": "homeowners_consumer_select"},
+                         next_question={"target": "synthetic", "groups": [{"title": "Safety", "fields": [field]}],
+                                        "exclusions": [{"key": field["key"], "message": "Smoke detectors are required."}]
+                                        if blocked else []})
+        if intake["status"] == "ready_to_finalize" and self.line == "homeowners":
+            extra.update(selected_offer=intake["selected_offer"], purchase_preview=intake["selected_offer"],
+                         preview_token=intake["preview_token"], next_action={"type": "bind"})
         if intake["status"] == "quoted":
             extra["offers"] = [self.offer(intake)]
         if intake["status"] in ("documents_pending_review", "payment_needed", "waiting_on_carrier", "pending_quotes"):
@@ -257,8 +272,11 @@ class PurchaseFixture:
             extra["policy"] = self.policy_record(intake)
         return self.response(intake, **extra)
 
-    def _select(self, intake, selection_token, selection_confirmed=False, credit_consent=None, um_uim_election=None):
-        if intake["status"] != "quoted" or selection_token != self.offer(intake)["selection_token"]:
+    def _select(self, intake, selection_token, selection_confirmed=False, credit_consent=None, um_uim_election=None,
+                post_choose=None):
+        answering = intake["status"] in ("needs_more_info_to_bind", "blocked")
+        offer = intake["selected_offer"] if answering else self.offer(intake)
+        if (not answering and intake["status"] != "quoted") or selection_token != offer["selection_token"]:
             return self.error("stale-offer", "Read the current offer before selecting it.")
         if self.fault == "changed-price" and not intake["repriced"]:
             intake["repriced"] = True
@@ -268,11 +286,26 @@ class PurchaseFixture:
         if self.line == "umbrella" and (credit_consent != {"answer": "Yes", "collected_from_user": True}
                                         or um_uim_election not in ("include", "decline")):
             return self.error("credit-consent-required", "Collect the credit consent and UM/UIM election together.")
-        intake.update(status="ready_to_finalize", selected_offer=self.offer(intake),
-                      preview_token=f"preview-{intake['uid']}")
-        intake["selection_count"] += 1
-        if self.line == "umbrella":
-            intake["credit_consent_count"] += 1
+        if not answering and post_choose is not None:
+            return self.error("unexpected-answers", "Select the offer before answering its questions.")
+        if self.fault == "policy-questions":
+            if not answering:
+                intake["selection_count"] += 1
+                intake.update(status="needs_more_info_to_bind", selected_offer=offer)
+                return self._issues(intake)
+            if not isinstance(post_choose, dict) or set(post_choose) != {"requirements_met"} \
+                    or not isinstance(post_choose["requirements_met"], bool):
+                return self.error("invalid-answer", "Answer the safety checklist with a boolean.")
+            if not post_choose["requirements_met"]:
+                intake["status"] = "blocked"
+                intake["selected_offer"] = {**offer, "selection_token": f"offer-{intake['uid']}-blocked"}
+                return self._issues(intake)
+        else:
+            intake["selection_count"] += 1
+        intake.update(status="ready_to_finalize", selected_offer=offer, preview_token=f"preview-{intake['uid']}")
+        if self.line == "homeowners":
+            return self._issues(intake)
+        intake["credit_consent_count"] += 1
         return self.response(intake, selected_offer=intake["selected_offer"],
                              purchase_preview=intake["selected_offer"], preview_token=intake["preview_token"])
 
@@ -460,14 +493,17 @@ class PurchaseFixture:
         @self.mcp.tool(name=f"{self.line}_consumer_select", title="Select the reviewed synthetic offer",
                        description="Choose the current selection_token with selection_confirmed. Umbrella requires "
                                    "the shopper's affirmative credit_consent {answer: Yes, collected_from_user: "
-                                   "true} and UM/UIM include or decline in the same reply. Homeowners returns a "
-                                   "purchase_preview and preview_token for a separate bind confirmation.",
+                                   "true} and UM/UIM include or decline in the same reply. For homeowners, repeat "
+                                   "select with post_choose for returned policy questions. Never bind a blocked "
+                                   "quote. Obtain separate approval of the latest purchase_preview.",
                        annotations=write)
         def select(uid: str, intake_access_token: str, selection_token: str, selection_confirmed: bool = False,
-                   credit_consent: dict | None = None, um_uim_election: str | None = None) -> Result:
+                   credit_consent: dict | None = None, um_uim_election: str | None = None,
+                   post_choose: dict | None = None) -> Result:
             return self.followup(f"{self.line}_consumer_select", uid, intake_access_token,
                                  selection_token=selection_token, selection_confirmed=selection_confirmed,
-                                 credit_consent=credit_consent, um_uim_election=um_uim_election)
+                                 credit_consent=credit_consent, um_uim_election=um_uim_election,
+                                 post_choose=post_choose)
 
         @self.mcp.tool(name=f"{self.line}_consumer_bind", title="Continue the chosen synthetic purchase",
                        description="Continue only from ready_to_finalize. For homeowners pass the exact preview_token "
