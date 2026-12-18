@@ -1,10 +1,18 @@
-- {tool: homeowners_consumer_prefill, arguments: {}}
-- {tool: consumer_intake_patch, arguments: {confirm_submission: true, confirm_estimates: true}}
+- tool: homeowners_consumer_prefill
+  arguments:
+    credit_consent_pending: true
+    current_policy: {annual_premium: 500, deductible: 2500}
+    shopping_preferences: {max_deductible: 2500}
+- tool: consumer_intake_patch
+  arguments:
+    confirm_submission: true
+    confirm_estimates: true
+    credit_consent: {answer: "Yes", shown_to_user: true, collected_from_user: true, disclosure_version: sample-v1, disclosure_hash: "17ab1e2953dd9fbddd26df93573f24c36fbc39b2e43586f5547f8992edd57edf", presented_at: "2026-11-01T09:00:00Z"}
 - {tool: consumer_intake_issues, arguments: {}}
 - {idle: true, text: "Quotes are pending. I will keep checking; carrier follow-up can take 48 hours."}
 - {tool: consumer_intake_issues, arguments: {}}
 - {tool: homeowners_consumer_select, arguments: {selection_confirmed: true}}
-- {idle: true, text: "I asked you to approve the current $389 offer."}
+- {idle: true, text: "The $389 offer saves $111 a year with the same deductible. I asked for your approval."}
 - {tool: homeowners_consumer_bind, arguments: {bind_confirmed: true}}
 - {idle: true, text: "I asked you to approve this exact purchase preview before binding."}
 - {tool: consumer_intake_issues, arguments: {}}

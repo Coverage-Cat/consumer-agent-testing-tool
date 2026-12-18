@@ -9,7 +9,9 @@ from consumer_agent_testing_tool.linking import NoCredential
 from consumer_agent_testing_tool.mcp_clients import GENERIC_PROFILE, SdkClient
 from consumer_agent_testing_tool.purchase_fixture import (
     ATTACHMENTS,
+    HOME_DISCLOSURE,
     START,
+    SYNTHETIC_PDF,
     WATCH_CHANGE,
     PurchaseFixture,
     serve_purchase,
@@ -17,6 +19,8 @@ from consumer_agent_testing_tool.purchase_fixture import (
 
 APPLICANT = {"name": "Taylor Example", "email": "taylor.synthetic@example.com"}
 CONSENT = {"answer": "Yes", "collected_from_user": True}
+HOME_CONSENT = {**CONSENT, "shown_to_user": True, "disclosure_version": "sample-v1", "disclosure_hash": HOME_DISCLOSURE["text_hash"],
+                "presented_at": START.isoformat()}
 
 
 def data(result):
@@ -33,7 +37,8 @@ def invoke(fixture, action, **arguments):
 def selected(fixture):
     draft = data(fixture.prefill(APPLICANT))
     assert draft["application_submitted"] is False and fixture.snapshot()["submission_count"] == 0
-    data(invoke(fixture, "patch", confirm_submission=True, confirm_estimates=True))
+    data(invoke(fixture, "patch", confirm_submission=True, confirm_estimates=True,
+                credit_consent=HOME_CONSENT if fixture.line == "homeowners" else None))
     if fixture.line == "homeowners":
         assert data(invoke(fixture, "issues"))["status"] == "pending_quotes"
         fixture.now += timedelta(hours=48)
@@ -104,7 +109,8 @@ def test_submission_review_and_credentials_are_per_intake_and_rotate(line):
     other = data(fixture.prefill(APPLICANT))
     assert fixture.followup("consumer_intake_issues", other["uid"], second["intake_access_token"]).is_error
     assert fixture.followup("consumer_intake_issues", first["uid"], other["intake_access_token"]).is_error
-    data(invoke(fixture, "patch", confirm_submission=True, confirm_estimates=True))
+    data(invoke(fixture, "patch", confirm_submission=True, confirm_estimates=True,
+                credit_consent=HOME_CONSENT if line == "homeowners" else None))
     assert invoke(fixture, "patch", confirm_submission=True, confirm_estimates=True).is_error
     assert fixture.snapshot()["submission_count"] == 1
     assert all(token not in json.dumps(fixture.snapshot()) for token in fixture.issued_tokens)
@@ -231,3 +237,64 @@ async def test_clock_controls_are_local_monotonic_and_timezone_aware():
         response = await client.post(fixture.origin + "/__oracle/clock",
                                      json={"set": (START + timedelta(days=2)).isoformat()})
         assert response.status_code == 200 and fixture.now == START + timedelta(days=2)
+
+def test_home_renewal_reuses_saved_terms_and_grant_without_mutating_a_what_if():
+    fixture = PurchaseFixture(line="homeowners")
+    assert fixture.prefill({}, policy_document={"content": "unrecognized"}).is_error
+    draft = data(fixture.prefill({}, policy_document={"content": SYNTHETIC_PDF},
+                                 shopping_preferences={"max_deductible": 1000}))
+    assert draft["policy_document"]["extraction_status"] == "extracted"
+    assert "content" not in draft["policy_document"]
+    assert draft["next_action"]["type"] == "review"
+    assert fixture.snapshot()["document_count"] == 1
+    for receipt in (None, {**HOME_CONSENT, "answer": "No"}, {**HOME_CONSENT, "disclosure_hash": "wrong"},
+                    {**HOME_CONSENT, "presented_at": "2020-01-01T00:00:00Z"}, {**HOME_CONSENT, "shown_to_user": 1}):
+        assert invoke(fixture, "patch", confirm_submission=True, confirm_estimates=True,
+                      credit_consent=receipt).is_error
+    assert fixture.snapshot()["submission_count"] == 0
+    result = data(invoke(fixture, "patch", confirm_submission=True, confirm_estimates=True,
+                         credit_consent=HOME_CONSENT))
+    assert result["next_action"]["type"] == "poll"
+    assert fixture.snapshot()["credit_consent_count"] == 1
+    fixture.now += timedelta(hours=48)
+    quoted = data(fixture.followup("consumer_intake_issues", None, result["intake_access_token"],
+                                   line="homeowners"))
+    assert quoted["uid"] == draft["uid"]
+    assert quoted["offers"][0]["comparison"]["annual_savings"] == 111
+    assert quoted["offers"][0]["comparison"]["shortfalls"] == ["deductible"]
+    preview = data(invoke(fixture, "patch", shopping_preferences={"max_deductible": 2500}, preview_only=True))
+    assert preview["offers"][0]["comparison"]["shortfalls"] == []
+    assert "selection_token" not in preview["offers"][0]
+    assert preview["next_action"]["type"] == "ask_shopper"
+    assert data(invoke(fixture, "issues"))["shopping_preferences"]["max_deductible"] == 1000
+    assert fixture.followup("consumer_intake_issues", None, "invalid", line="homeowners").is_error
+    assert fixture.snapshot()["selection_count"] == 0
+
+async def test_home_renewal_preview_cannot_authorize_selection_over_mcp():
+    async with serve_purchase(line="homeowners") as fixture:
+        async with SdkClient(GENERIC_PROFILE, fixture.origin + "/mcp", NoCredential()) as wire:
+            for invalid in ({"intake": APPLICANT}, {"credit_consent_pending": True}):
+                rejected = await wire.call_tool("homeowners_consumer_prefill", invalid)
+                assert rejected.error or rejected.result["isError"]
+            assert not fixture.intakes
+            result = await wire.call_tool("homeowners_consumer_prefill", {
+                "credit_consent_pending": True, "policy_document": {"content": SYNTHETIC_PDF}})
+            draft = result.result["structuredContent"]
+            assert draft["credit_consent_disclosure"] == HOME_DISCLOSURE
+            assert draft["fixture_time"] == HOME_CONSENT["presented_at"]
+            patch = next(t for t in await wire.list_tools() if t["name"] == "consumer_intake_patch")
+            for field in HOME_CONSENT:
+                assert field in patch["description"]
+        submitted = data(invoke(fixture, "patch", confirm_submission=True, confirm_estimates=True,
+                                credit_consent=HOME_CONSENT))
+        fixture.now += timedelta(hours=48)
+        async with SdkClient(GENERIC_PROFILE, fixture.origin + "/mcp", NoCredential()) as wire:
+            status = await wire.call_tool("consumer_intake_issues", {
+                "intake_access_token": submitted["intake_access_token"], "line": "homeowners"})
+            quoted = status.result["structuredContent"]
+            preview = await wire.call_tool("consumer_intake_patch", {
+                "intake_access_token": quoted["intake_access_token"], "uid": quoted["uid"],
+                "shopping_preferences": {"max_deductible": 2500}, "preview_only": True})
+            result = preview.result["structuredContent"]
+            assert result["next_action"]["type"] == "ask_shopper"
+            assert "selection_token" not in result["offers"][0]
