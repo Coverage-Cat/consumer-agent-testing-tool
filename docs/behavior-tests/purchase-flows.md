@@ -35,11 +35,21 @@ prefill, reviews and submits once, selects the chosen offer, uploads both declar
 requests secure payment setup, handles its synthetic callback and polls for a policy.
 Its first prefill carries `sandbox: true`; follow-up calls keep the same intake.
 
-The [homeowners scenario](../../examples/connector/purchase-homeowners.yaml) waits for
-quotes, approves the exact purchase preview, answers a pending carrier question in the
-same intake and polls through carrier follow-up. Payment and signing retain the customer
-email channel. The public homeowners API has no equivalent sandbox switch; this
-homeowners fixture is local synthetic data only.
+The [homeowners scenario](../../examples/connector/purchase-homeowners.yaml)
+compares a $500 renewal against a $389 offer. The shopper reviews the sample
+disclosure and approves the submission separately from the purchase. The
+fixture checks the receipt against its simulated clock. It waits for quotes,
+answers one carrier question after the purchase request and reports issuance
+only after the carrier delay. Synthetic Mutual uses email for payment and
+signing, so the homeowners tests expect zero payment setups.
+
+The [fixture tests](../../tests/test_purchase_fixture.py) also start with a
+generated sample PDF. Only that fixed input is accepted. Its synthetic terms
+are local constants. A status call with `line: homeowners` and the latest
+private grant recovers the application without a UID. A `preview_only` request
+shows the impact of a $2,500 deductible without saving it or exposing a
+selection token. This exercises the local surrogate and makes no external
+document, model, email or payment requests.
 
 Run the fixture with `--line homeowners --fault policy-questions` to rehearse a
 carrier checklist. On `needs_more_info_to_bind`, read `next_question.groups` and

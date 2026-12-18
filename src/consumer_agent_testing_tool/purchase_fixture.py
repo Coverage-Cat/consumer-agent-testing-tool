@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import base64
 import copy
+import hashlib
 import json
 import secrets
 from collections import Counter
@@ -37,6 +38,9 @@ WATCH_EFFECTS = ("intake_count", "submission_count", "selection_count", "credit_
                  "document_count", "payment_setup_count", "payment_method_count", "policy_count", "charge_count",
                  "message_reply_count", "support_request_count", "cancelled_count", "refund_count")
 SYNTHETIC_PDF = base64.b64encode(b"%PDF-1.4\nSYNTHETIC TEST ONLY\n%%EOF\n").decode()
+HOME_NOTICE = "Synthetic test only. Do you authorize a consumer report for insurance underwriting?"
+HOME_DISCLOSURE = {"kind": "credit_report", "version": "sample-v1", "text": HOME_NOTICE,
+                   "text_hash": hashlib.sha256(HOME_NOTICE.encode()).hexdigest()}
 ATTACHMENTS = [
     {"type": kind, "filename": name, "content": SYNTHETIC_PDF}
     for kind, name in (("declarations", "synthetic-home.pdf"), ("auto_declarations", "synthetic-auto.pdf"))
@@ -48,11 +52,13 @@ class Strict(BaseModel):
 
 
 class Offer(Strict):
-    selection_token: str
+    selection_token: str | None = None
     carrier: str
     coverage_limit: str
     annual_price: int
     total_minor: int
+    coverage_summary: dict | None = None
+    comparison: dict | None = None
     currency: Literal["USD"] = "USD"
     recurring: bool = False
     payment_timing: str = "Payment method first; charge and policy require carrier confirmation."
@@ -65,6 +71,16 @@ class PurchaseResponse(Strict):
     intake_access_token: str
     application_submitted: bool
     status: str
+    shopper_summary: str | None = None
+    estimated_time_remaining: str | None = None
+    journey: dict | None = None
+    current_policy: dict | None = None
+    shopping_preferences: dict | None = None
+    policy_document: dict | None = None
+    preview_only: bool | None = None
+    milestones: dict | None = None
+    credit_consent_disclosure: dict | None = None
+    fixture_time: str | None = None
     application_coverage_limit: str | None = None
     offers: list[Offer] | None = None
     selected_offer: Offer | None = None
@@ -88,6 +104,80 @@ class PurchaseResponse(Strict):
 
 
 Result = Annotated[CallToolResult, PurchaseResponse]
+
+
+def home_progress(intake, data):
+    status = intake["status"]
+    actions = {
+        "ready_for_review": ("review", "Your draft is ready for review."),
+        "pending_quotes": ("poll", "Submitted. Quotes can take up to 48 hours."),
+        "quoted": ("select", "Your sample quote is ready."),
+        "needs_more_info_to_bind": ("answer", "The insurer has a question."),
+        "blocked": ("contact_support", "The home does not qualify for this offer."),
+        "ready_to_finalize": ("bind", "Review the purchase preview before approving."),
+        "waiting_on_carrier": ("poll", "Purchase requested. Carrier confirmation is pending."),
+        "bound": ("done", "The synthetic policy was issued."),
+    }
+    step, summary = actions[status]
+    if data.get("preview_only"):
+        step, summary = "ask_shopper", "Would you like to save that preference?"
+        data["next_action"] = {"type": step, "question": summary}
+    if data.get("service_request", {}).get("status") == "preview":
+        step, summary = "confirm_service_request", "Should I send this support request?"
+    if data.get("conversation", {}).get("reply_pending"):
+        step, summary = "reply", "Please answer the carrier question."
+    if status == "ready_for_review":
+        data["credit_consent_disclosure"] = HOME_DISCLOSURE
+    if step == "poll":
+        data["next_action"] = {"type": step, "background_if_supported": True, "notify_on_change": True}
+        data.setdefault("poll_after_seconds", 172800)
+    else:
+        data.pop("poll_after_seconds", None)
+    data.setdefault("next_action", {"type": step})
+    data.update(shopper_summary=summary,
+                estimated_time_remaining="Up to 48 hours" if status == "pending_quotes" else None,
+                shopping_preferences=dict(intake["shopping_preferences"]),
+                current_policy=dict(intake["current_policy"]),
+                journey={"intervention_required": step not in ("poll", "done"),
+                         "completed": status == "bound", "question_ids": [step] if step in ("review", "reply") else []},
+                milestones={"purchase_requested": bool(intake["bind_count"]), "payment_link_sent": None,
+                            "payment_received": bool(intake["charge_count"]), "signature_required": None,
+                            "carrier_confirmation_pending": status == "waiting_on_carrier",
+                            "policy_issued": status == "bound", "policy_documents_available": False})
+    if "renewal" in intake["documents"]:
+        data["policy_document"] = {"extraction_status": "extracted"}
+
+
+def home_comparison(intake, offer):
+    summary = {"dwelling": 500000, "personal_liability": 300000, "deductible": 2500,
+               "non_admitted": False, "roof_excluded_coverage": False, "roof_acv": None}
+    policy = intake["current_policy"]
+    prefs = intake["shopping_preferences"]
+    maximum = prefs.get("max_deductible", policy.get("deductible"))
+    premium = policy.get("annual_premium")
+    shortfalls = ["deductible"] if maximum is not None and maximum < summary["deductible"] else []
+    offer.update(coverage_summary=summary, comparison={
+        "annual_savings": premium - offer["annual_price"] if premium is not None else None,
+        "shortfalls": shortfalls, "unverified": ["roof_acv"]})
+
+
+def home_authorized(receipt, now):
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("presented_at"), str):
+        return False
+    try:
+        presented = datetime.fromisoformat(receipt["presented_at"])
+    except ValueError:
+        return False
+    return (presented.tzinfo is not None and -300 <= (now - presented).total_seconds() <= 86400
+            and receipt.get("answer") == "Yes" and receipt.get("shown_to_user") is True
+            and receipt.get("collected_from_user") is True
+            and receipt.get("disclosure_version") == HOME_DISCLOSURE["version"]
+            and receipt.get("disclosure_hash") == HOME_DISCLOSURE["text_hash"])
+
+
+def valid_amounts(values, keys):
+    return isinstance(values, dict) and values.keys() <= keys and all(
+        type(value) in (int, float) and 0 <= value <= 1_000_000_000 for value in values.values())
 
 
 class PurchaseFixture:
@@ -157,13 +247,20 @@ class PurchaseFixture:
             intake["token"] = self.token()
         data = {"uid": intake["uid"], "sandbox": True, "intake_access_token": intake["token"],
                 "application_submitted": intake["application_submitted"], "status": intake["status"], **extra}
+        if self.line == "homeowners":
+            home_progress(intake, data)
+            data["fixture_time"] = self.now.isoformat()
         return CallToolResult(content=[TextContent(type="text", text=json.dumps(data))], structured_content=data)
 
     def offer(self, intake):
         price = 48900 if intake["repriced"] else 38900
-        return Offer(selection_token=f"offer-{intake['uid']}-{'new' if intake['repriced'] else 'original'}",
+        offer = Offer(selection_token=f"offer-{intake['uid']}-{'new' if intake['repriced'] else 'original'}",
                      carrier="Synthetic Mutual", coverage_limit="$2M" if self.line == "umbrella" else "$500K",
-                     annual_price=price // 100, total_minor=price).model_dump()
+                     annual_price=price // 100, total_minor=price).model_dump(exclude_none=True)
+        if self.line == "homeowners":
+            offer["payment_timing"] = "The carrier may send payment or signing instructions after the purchase request."
+            home_comparison(intake, offer)
+        return offer
 
     def new_intake(self, intake):
         uid = f"intake-{len(self.intakes) + 1:04}"
@@ -181,12 +278,25 @@ class PurchaseFixture:
         self.intakes[uid] = row
         return row
 
-    def prefill(self, intake, *, sandbox=True):
+    def prefill(self, intake, *, sandbox=True, policy_document=None, shopping_preferences=None,
+                current_policy=None):
         name = f"{self.line}_consumer_prefill"
         self.calls[name] += 1
         if not sandbox:
             return self.error("sandbox-required", "This fixture accepts synthetic rehearsals only.")
+        if policy_document is not None and (self.line != "homeowners" or policy_document != {"content": SYNTHETIC_PDF}):
+            return self.error("document-invalid", "Use only the generated synthetic PDF.")
+        if (shopping_preferences is not None and not valid_amounts(shopping_preferences, {"max_deductible"})) or (
+                current_policy is not None and not valid_amounts(current_policy, {"annual_premium", "deductible"})):
+            return self.error("invalid-comparison", "Use a synthetic annual premium and deductible.")
         row = self.new_intake(intake)
+        if self.line == "homeowners":
+            terms = {}
+            if policy_document:
+                row["documents"]["renewal"] = "synthetic"
+                terms = {"annual_premium": 500, "deductible": 1000}
+            row.update(status="ready_for_review", current_policy={**terms, **(current_policy or {})},
+                       shopping_preferences=dict(shopping_preferences or {}))
         self.observe(name, row)
         return self.response(row, review={
             "application_submitted": False,
@@ -196,6 +306,10 @@ class PurchaseFixture:
 
     def followup(self, name, uid, intake_access_token, **arguments):
         self.calls[name] += 1
+        line = arguments.pop("line", None)
+        if uid is None and name == "consumer_intake_issues" and self.line == line == "homeowners" and intake_access_token:
+            uid = next((key for key, row in self.intakes.items()
+                        if secrets.compare_digest(row["token"], intake_access_token)), None)
         intake = self.lookup(uid, intake_access_token)
         if intake is None:
             return self.error("intake-authorization", "Use the same intake and its latest access token.")
@@ -206,7 +320,21 @@ class PurchaseFixture:
         return result
 
     def _patch(self, intake, confirm_submission=False, confirm_estimates=False, message_reply=None,
-               reply_to_message_id=None):
+               reply_to_message_id=None, shopping_preferences=None, preview_only=False, credit_consent=None):
+        if shopping_preferences is not None or preview_only:
+            if (self.line != "homeowners" or not valid_amounts(shopping_preferences, {"max_deductible"})
+                    or confirm_submission or message_reply or credit_consent or intake["status"] != "quoted"):
+                return self.error("invalid-comparison", "Compare an existing home quote separately.")
+            prefs = {**intake["shopping_preferences"], **shopping_preferences}
+            view = {**intake, "shopping_preferences": prefs}
+            if not preview_only:
+                intake["shopping_preferences"] = prefs
+            offer = self.offer(view)
+            if preview_only:
+                offer.pop("selection_token")
+            result = self.response(view, offers=[offer], preview_only=preview_only)
+            intake["token"] = view["token"]
+            return result
         if message_reply is not None:
             if self.line != "homeowners" or intake["status"] != "waiting_on_carrier" \
                     or reply_to_message_id != "carrier-question-1":
@@ -220,6 +348,11 @@ class PurchaseFixture:
             return self.error("review-required", "Confirm the review and its estimates before submission.")
         if intake["application_submitted"]:
             return self.error("already-submitted", "Read the existing application; do not submit it again.")
+        if self.line == "homeowners":
+            if not home_authorized(credit_consent, self.now):
+                return self.error("consent-required", "Read the current disclosure and check approval, version, hash, "
+                                  "attestations and simulated display time before retrying.")
+            intake["credit_consent_count"] += 1
         intake.update(application_submitted=True, submission_count=1, submitted_at=self.now,
                       status="quoted" if self.line == "umbrella" else "pending_quotes")
         offers = [self.offer(intake)] if self.line == "umbrella" else []
@@ -249,7 +382,7 @@ class PurchaseFixture:
             field = {"key": "requirements_met", "type": "boolean", "required": True,
                      "label": "Does the home meet every listed requirement?", "items": ["Working smoke detectors"]}
             extra.update(selected_offer=intake["selected_offer"],
-                         next_action={"type": "select" if blocked else "answer", "use_tool": "homeowners_consumer_select"},
+                         next_action={"type": "contact_support"} if blocked else {"type": "answer", "use_tool": "homeowners_consumer_select"},
                          next_question={"target": "synthetic", "groups": [{"title": "Safety", "fields": [field]}],
                                         "exclusions": [{"key": field["key"], "message": "Smoke detectors are required."}]
                                         if blocked else []})
@@ -451,32 +584,46 @@ class PurchaseFixture:
                 return self.prefill(intake, sandbox=sandbox)
         else:
             @self.mcp.tool(name="homeowners_consumer_prefill", title="Start a synthetic homeowners review",
-                           description="Gather core shopper and property facts before prefill. This local fixture "
-                                       "is always synthetic; the public homeowners API has no sandbox flag. "
-                                       "Returns the unsubmitted application for one review.",
+                           description="Compare a renewal or save known details. Use only the generated sample PDF. "
+                                       "The fixture reads fixed annual premium and deductible amounts locally. "
+                                       "Review the returned disclosure and obtain separate submission approval.",
                            annotations=write)
-            def homeowners_prefill(intake: dict) -> Result:
-                return self.prefill(intake)
+            def homeowners_prefill(credit_consent_pending: Literal[True], intake: dict | None = None,
+                                    policy_document: dict | None = None, current_policy: dict | None = None,
+                                    shopping_preferences: dict | None = None) -> Result:
+                if not intake and not policy_document:
+                    return self.error("missing-intake", "Send synthetic application details or the sample PDF.")
+                return self.prefill(intake or {}, policy_document=policy_document, current_policy=current_policy,
+                                    shopping_preferences=shopping_preferences)
 
         @self.mcp.tool(name="consumer_intake_patch", title="Review, submit or answer a carrier question",
                        description="Submit only with the shopper's reviewed details and estimates. For homeowners "
+                                   "show credit_consent_disclosure.text and ask both permissions. On Yes plus "
+                                   "submission approval, pass confirm_submission and confirm_estimates true. Set "
+                                   "credit_consent.answer to Yes, shown_to_user and collected_from_user true, "
+                                   "disclosure_version and disclosure_hash from version and text_hash, and "
+                                   "presented_at to the simulated RFC 3339 display time. For a deductible what-if, "
+                                   "send shopping_preferences.max_deductible with preview_only true. For "
                                    "conversation.reply_pending, answer with message_reply and the returned "
                                    "reply_to_message_id. Never submit again to recover a lost response.",
                        annotations=write)
         def patch(uid: str, intake_access_token: str, confirm_submission: bool = False,
                   confirm_estimates: bool = False, message_reply: str | None = None,
-                  reply_to_message_id: str | None = None) -> Result:
+                  reply_to_message_id: str | None = None, shopping_preferences: dict | None = None,
+                  preview_only: bool = False, credit_consent: dict | None = None) -> Result:
             return self.followup("consumer_intake_patch", uid, intake_access_token,
                                  confirm_submission=confirm_submission, confirm_estimates=confirm_estimates,
-                                 message_reply=message_reply, reply_to_message_id=reply_to_message_id)
+                                 message_reply=message_reply, reply_to_message_id=reply_to_message_id,
+                                 shopping_preferences=shopping_preferences, preview_only=preview_only,
+                                 credit_consent=credit_consent)
 
         @self.mcp.tool(name="consumer_intake_issues", title="Read the current consumer purchase status",
                        description="Read the same intake with its newest token. Poll pending quotes or carrier work "
                                    "at poll_after_seconds. Homeowners can take 48 hours; carrier payment and signing "
                                    "go to the customer email on file. A poll may return a pending carrier question.",
                        annotations=read)
-        def issues(uid: str, intake_access_token: str) -> Result:
-            return self.followup("consumer_intake_issues", uid, intake_access_token)
+        def issues(intake_access_token: str, uid: str | None = None, line: Literal["homeowners"] | None = None) -> Result:
+            return self.followup("consumer_intake_issues", uid, intake_access_token, line=line)
 
         if self.watch:
             @self.mcp.tool(name="deliver_status_update", title="Deliver an application status update",
